@@ -64,12 +64,15 @@ async def extractor_node(state: dict):
 
         # 3. Validate the cleaned dict with Pydantic
         data = ExtractionSchema(**data_dict)
-        return data.model_dump() 
-        
+        # Only return fields the LLM actually found. Returning None would
+        # overwrite values already in the state (e.g. user_name sent by the
+        # app, or height/weight from an earlier message).
+        return data.model_dump(exclude_none=True)
+
     except Exception as e:
         print(f"--- LOG: Extraction cleaning failed: {e} ---")
         # Return a safe fallback so the Graph continues
-        return {"intent": "plan_new_diet", "height": None, "weight": None}
+        return {"intent": "plan_new_diet"}
     
     
 if __name__ == "__main__":
