@@ -11,6 +11,10 @@ load_dotenv()
 def get_db_connection():
     """Create a PostgreSQL connection."""
     try:
+        # Hosted databases (Render, Neon, ...) provide a single URL.
+        database_url = os.getenv("DATABASE_URL")
+        if database_url:
+            return psycopg2.connect(database_url)
         return psycopg2.connect(
             dbname=os.getenv("DB_NAME", "nutrition_db"),
             user=os.getenv("DB_USER", "postgres"),
