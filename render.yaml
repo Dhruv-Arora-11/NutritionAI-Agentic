@@ -1,8 +1,6 @@
-databases:
-  - name: nutrition-ai-db
-    plan: free
-    databaseName: nutrition_db
-    user: nutrition_ai
+# The database is not created here: Render's free Postgres is deleted 30 days after creation (the first one
+# expired in Dec 2026 and the app lost its database). DATABASE_URL points to a free Postgres that does not
+# expire (e.g. Neon); set it in the Render dashboard.
 
 services:
   - type: web
@@ -19,9 +17,7 @@ services:
       - key: PYTHONUNBUFFERED
         value: "1"
       - key: DATABASE_URL
-        fromDatabase:
-          name: nutrition-ai-db
-          property: connectionString
+        sync: false
       - key: GROQ_API_KEY
         sync: false
       - key: USDA_API_KEY

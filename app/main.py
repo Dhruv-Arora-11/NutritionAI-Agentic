@@ -9,7 +9,15 @@ from agents.nutrition_requirement import nutritionist_team
 from agents.diet_planner import planner_agent
 from agents.tracker import tracker_agent
 from agents.kb_responsder import kb_responder_node
-from postgre.identity import get_db_connection, init_db
+from postgre.identity import get_db_connection, init_db, get_user_profile, update_nutrition_targets
+
+
+# A diet plan needs all of these: BMI uses height and weight, and BMR also needs age and gender.
+PLAN_FIELDS = ("height", "weight", "age", "gender")
+
+
+def missing_plan_fields(state):
+    return [field for field in PLAN_FIELDS if state.get(field) is None]
 
 
 load_dotenv()
@@ -29,7 +37,8 @@ def unified_router(state: AgentState):
         return "tracker"
 
     if intent == "plan_new_diet":
-        if state.get("height") is not None and state.get("weight") is not None:
+        # Starting without age or gender made the nutritionist raise an error (HTTP 500).
+        if not missing_plan_fields(state):
             return "save_profile"
         return "ask_more_info"
 
@@ -92,8 +101,8 @@ async def save_profile_node(state: AgentState):
             cur.execute(
                 """
                 INSERT INTO user_profiles
-                    (user_name, height, weight, goal, diet_preference)
-                VALUES (%s, %s, %s, %s, %s)
+                    (user_name, height, weight, goal, diet_preference, age, gender)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (user_name)
                 DO UPDATE SET
                     height = COALESCE(
@@ -109,6 +118,8 @@ async def save_profile_node(state: AgentState):
                         EXCLUDED.diet_preference,
                         user_profiles.diet_preference
                     ),
+                    age = COALESCE(EXCLUDED.age, user_profiles.age),
+                    gender = COALESCE(EXCLUDED.gender, user_profiles.gender),
                     last_updated = CURRENT_TIMESTAMP;
                 """,
                 (
@@ -117,6 +128,8 @@ async def save_profile_node(state: AgentState):
                     state.get("weight"),
                     state.get("goal"),
                     state.get("diet_preference"),
+                    state.get("age"),
+                    state.get("gender"),
                 ),
             )
 
@@ -177,6 +190,35 @@ async def save_profile_node(state: AgentState):
     print("========== SAVE PROFILE: END ==========\n")
 
     return result
+
+def _number(value):
+    """The MCP tools may answer with a number, a numeric string or {"result": number}."""
+    if isinstance(value, dict):
+        value = value.get("result")
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+async def save_targets_node(state: AgentState):
+    """Store the plan's daily calorie target, so food logging can show what is left for today.
+
+    Without this the targets were never saved, and every food log said targets were not configured.
+    """
+    calories = _number(state.get("daily_calories"))
+    user_name = state.get("user_name")
+    if not user_name or calories is None:
+        return {}
+    try:
+        profile = get_user_profile(user_name)
+        if profile:
+            update_nutrition_targets(profile["user_id"], {"calories": round(calories, 2)})
+    except Exception as e:
+        # The plan is still shown; only the target is not kept.
+        print(f"[TARGETS ERROR] {type(e).__name__}: {e}")
+    return {}
+
 
 async def run_interaction():
     """Run the interactive NutritionAI application."""
@@ -278,6 +320,7 @@ workflow_graph.add_node("extractor", extractor_node)
 workflow_graph.add_node("save_profile", save_profile_node)
 workflow_graph.add_node("nutritionist", nutritionist_team)
 workflow_graph.add_node("diet_architect", planner_agent)
+workflow_graph.add_node("save_targets", save_targets_node)
 workflow_graph.add_node("tracker", tracker_agent)
 workflow_graph.add_node("kb_responder", kb_responder_node)
 
@@ -305,7 +348,8 @@ workflow_graph.add_edge("nutritionist", "diet_architect")
 
 
 # Terminal edges.
-workflow_graph.add_edge("diet_architect", END)
+workflow_graph.add_edge("diet_architect", "save_targets")
+workflow_graph.add_edge("save_targets", END)
 workflow_graph.add_edge("tracker", END)
 workflow_graph.add_edge("kb_responder", END)
 

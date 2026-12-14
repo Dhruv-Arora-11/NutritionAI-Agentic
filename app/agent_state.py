@@ -35,4 +35,8 @@ class AgentState(TypedDict):
     remaining_budget:List[int]
     consumed_today: List[Dict[str, Any]] # List of food data from USDA
     remaining_budget: Dict[str, float]   # The 'Leftover' calories/macros
+    # What the extractor read from a "log food" message. Must be declared here: LangGraph drops any key
+    # that is not part of the state, so without it the tracker never saw the food.
+    logged_food: Optional[Any]
+    safety_report: Optional[Dict[str, Any]]  # from the medical critic; dropped before, like logged_food
     latest_logged_food: Optional[Dict[str, Any]] # Temporary storage for current log

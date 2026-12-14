@@ -1,10 +1,12 @@
 
+import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from mcp_client.client import call_mcp_tool
 from postgre.identity import (
     get_user_profile,
+    save_user_profile,
     save_food_log,
     get_food_logs_for_date,
 )
@@ -51,11 +53,8 @@ def calculate_remaining(targets, consumed):
     return remaining
 
 
-async def tracker_agent(state: AgentState):
-    print("--- LOG: Entering Persistent Food Tracker ---")
-
+async def _log_one_food(state: AgentState, logged_item):
     user_name = state.get("user_name")
-    logged_item = state.get("logged_food")
 
     # 1. Validate the user and food entry.
     if not user_name:
@@ -102,10 +101,23 @@ async def tracker_agent(state: AgentState):
         profile = get_user_profile(user_name)
 
         if not profile:
+            # Food can be logged before any diet plan: start the profile with what is known so far.
+            save_user_profile(
+                user_name,
+                height=state.get("height"),
+                weight=state.get("weight"),
+                goal=state.get("goal"),
+                diet_preference=state.get("diet_preference"),
+                age=state.get("age"),
+                gender=state.get("gender"),
+            )
+            profile = get_user_profile(user_name)
+
+        if not profile:
             return {
                 "final_response": (
-                    "I couldn't find your saved profile. "
-                    "Please create your profile before logging food."
+                    "I couldn't save your profile right now, so the food was not logged. "
+                    "Please try again."
                 )
             }
 
@@ -119,6 +131,13 @@ async def tracker_agent(state: AgentState):
                 "quantity": quantity,
             },
         )
+
+        # The MCP adapter returns the tool's answer as JSON text; without parsing it every food log failed.
+        if isinstance(food_stats, str):
+            try:
+                food_stats = json.loads(food_stats)
+            except json.JSONDecodeError:
+                food_stats = {"error": food_stats}
 
         if not isinstance(food_stats, dict) or food_stats.get("error"):
             return {
@@ -249,3 +268,28 @@ async def tracker_agent(state: AgentState):
                 "or nutrition lookup operation failed. Please try again."
             )
         }
+
+
+async def tracker_agent(state: AgentState):
+    print("--- LOG: Entering Persistent Food Tracker ---")
+
+    # One message can name several foods ("2 eggs and a banana"): each is logged in turn.
+    logged = state.get("logged_food")
+    items = logged if isinstance(logged, list) else [logged]
+    items = items or [None]
+
+    results = [await _log_one_food(state, item) for item in items]
+    if len(results) == 1:
+        return results[0]
+
+    # The last result carries today's totals (which include every food above); for the others only
+    # their first line (logged, or why not) is shown.
+    lines = []
+    for result in results[:-1]:
+        line = result.get("final_response", "").split("\n")[0]
+        if line not in lines:
+            lines.append(line)
+    combined = dict(results[-1])
+    last = results[-1].get("final_response", "")
+    combined["final_response"] = "\n".join(lines + ([last] if last not in lines else []))
+    return combined

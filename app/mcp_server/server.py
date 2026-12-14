@@ -51,23 +51,30 @@ async def food_database_tool(food_name: str, quantity: float):
     if not food_name.strip() or quantity <= 0:
         return {"error": "Food name must not be empty and quantity must be positive."}
 
-    params = {
-        "api_key": USDA_API_KEY,
-        "query": food_name,
-        "pageSize": 10,
-        "dataType": ["Foundation", "SR Legacy"],
-    }
+    async def search(data_types):
+        # Sent as a POST body: USDA's GET search answers 400 for some survey queries ("dal", "rajma").
+        body = {
+            "query": food_name,
+            # USDA's own order is weak ("milk" lists crackers first; plain whole milk is not in the top 10),
+            # so more candidates are scored here.
+            "pageSize": 50,
+            "dataType": data_types,
+        }
+        async with aiohttp.ClientSession() as session:
+            async with session.post(search_url, params={"api_key": USDA_API_KEY}, json=body) as response:
+                if response.status != 200:
+                    raise RuntimeError(f"USDA API returned status {response.status}")
+                return (await response.json()).get("foods", [])
 
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(search_url, params=params) as response:
-                if response.status != 200:
-                    return {
-                        "error": f"USDA API returned status {response.status}"
-                    }
-                data = await response.json()
+        # Basic foods first; the survey list (FNDDS) has many dishes the basic lists lack, such as paneer,
+        # dal or idli, so it is searched only when the basic lists have nothing close.
+        foods = await search(["Foundation", "SR Legacy"])
+        def stems(text):
+            return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in text.lower().replace(",", " ").replace("-", " ").split()}
 
-        foods = data.get("foods", [])
+        if not any(stems(food_name) & stems(item.get("description", "")) for item in foods):
+            foods = await search(["Survey (FNDDS)"]) or foods
 
         if not foods:
             return {"error": f"No food found for '{food_name}'"}
@@ -83,12 +90,33 @@ async def food_database_tool(food_name: str, quantity: float):
         print(f"USDA candidates for '{food_name}': {candidates}")
 
         def normalize(text: str) -> set[str]:
-            return set(
-                text.lower()
-                .replace(",", " ")
-                .replace("-", " ")
-                .split()
-            )
+            # Plural "s" removed, so "banana" matches USDA's "Bananas, raw".
+            words = text.lower().replace(",", " ").replace("-", " ").replace("(", " ").replace(")", " ").split()
+            return {word[:-1] if len(word) > 3 and word.endswith("s") else word for word in words}
+
+        # Processed forms the user did not ask for ("banana" must not become banana powder,
+        # "cooked rice" must not become rice noodles).
+        PROCESSED = {"dehydrated", "dried", "powder", "flour", "noodle", "chip", "puffed", "oil", "fried",
+                     "cracker", "candied", "canned", "frozen", "juice", "concentrate", "babyfood", "breaded",
+                     "dessert", "imitation", "substitute", "sheep", "goat", "buffalo"}
+
+        def score(item) -> float:
+            description = item.get("description", "")
+            description_words = normalize(description)
+            overlap = len(query_words & description_words)
+            extra = len(description_words - query_words)
+            unasked = len((description_words & PROCESSED) - query_words)
+            # USDA names the main food first ("Milk, whole", "Candies, milk chocolate"): when that part is not
+            # what was asked for, it is a different food that only mentions it.
+            other_food = not normalize(description.split(",")[0]) <= query_words
+            # Most query words first; then the plainest description.
+            # Plain everyday forms are what people usually mean.
+            plain = len(description_words & {"raw", "whole", "cooked", "boiled", "plain", "regular"}) > 0
+            return overlap * 10 - extra * 0.5 - unasked * 5 - other_food * 8 + plain * 2
+
+        def has_kcal(item) -> bool:
+            return any(n.get("nutrientName") == "Energy" and n.get("unitName", "").upper() == "KCAL"
+                       for n in item.get("foodNutrients", []))
 
         query_words = normalize(food_name)
         ranked_foods = []
@@ -108,12 +136,8 @@ async def food_database_tool(food_name: str, quantity: float):
                 )
             }
 
-        food = max(
-            ranked_foods,
-            key=lambda item: len(
-                query_words & normalize(item.get("description", ""))
-            ),
-        )
+        # An entry without a calorie value cannot be used, so a close one that has it is chosen instead.
+        food = max(ranked_foods, key=lambda item: (has_kcal(item), score(item)))
         print("USDA SELECTED:", food.get("description"))
 
         nutrients = food.get("foodNutrients", [])

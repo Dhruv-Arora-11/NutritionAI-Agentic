@@ -11,6 +11,8 @@ from api.session_store import get_session, update_session
 
 router = APIRouter()
 
+GUEST_PREFIX = "guest-"
+
 
 def _get_graph():
     """Lazy import of the compiled graph to avoid circular imports."""
@@ -31,6 +33,8 @@ async def chat(request: ChatRequest):
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"Graph initialization failed: {str(e)}")
 
+    from main import missing_plan_fields  # loaded with the graph above
+
     # Load existing session state
     session_state = get_session(request.session_id)
 
@@ -39,7 +43,9 @@ async def chat(request: ChatRequest):
     input_state: Dict[str, Any] = {
         "messages": session_state.get("messages", []),
         "user_input": request.message,
-        "user_name": request.user_name or session_state.get("user_name"),
+        # Visitors who never set a name (most people opening the demo link) get a guest name for this chat,
+        # so their profile and food log can still be saved. It is never shown (see the response below).
+        "user_name": request.user_name or session_state.get("user_name") or f"{GUEST_PREFIX}{request.session_id[:12]}",
         "height": request.height or session_state.get("height"),
         "weight": request.weight or session_state.get("weight"),
         "goal": request.goal or session_state.get("goal"),
@@ -70,13 +76,24 @@ async def chat(request: ChatRequest):
 
     # Persist updated state to session
     update_session(request.session_id, final_state)
+    # What the user is known to have said so far (this turn's extraction over earlier turns).
+    known = {**input_state, **final_state}
 
     # Build response from final state
     final_response = final_state.get("final_response", "")
     if not final_response:
         seven_day = final_state.get("seven_day_plan")
+        missing = missing_plan_fields(known)
         if seven_day:
             final_response = seven_day
+        elif known.get("intent") == "plan_new_diet" and missing:
+            # The graph stops early when details are missing: say exactly which ones are needed.
+            labels = {"height": "height (cm)", "weight": "weight (kg)", "age": "age", "gender": "gender (male/female)"}
+            final_response = (
+                "To make your diet plan I still need your "
+                + ", ".join(labels[field] for field in missing)
+                + ". You can also tell me your goal (e.g. weight loss, muscle gain) and diet preference (veg, non-veg or vegan)."
+            )
         else:
             final_response = "I processed your request. Please provide more details."
 
@@ -88,11 +105,11 @@ async def chat(request: ChatRequest):
         daily_calories=final_state.get("daily_calories"),
         seven_day_plan=final_state.get("seven_day_plan"),
         safety_report=final_state.get("safety_report"),
-        user_name=final_state.get("user_name"),
-        goal=final_state.get("goal"),
-        diet_preference=final_state.get("diet_preference"),
-        height=final_state.get("height"),
-        weight=final_state.get("weight"),
+        user_name=None if str(known.get("user_name", "")).startswith(GUEST_PREFIX) else known.get("user_name"),
+        goal=known.get("goal"),
+        diet_preference=known.get("diet_preference"),
+        height=known.get("height"),
+        weight=known.get("weight"),
     )
 
 
