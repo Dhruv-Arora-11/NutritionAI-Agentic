@@ -4,6 +4,11 @@
 set -e
 cd "$(dirname "$0")/app"
 
+# 0. The database: DATABASE_URL if it answers, else a Postgres bundled with the app (postgre/local_db.py),
+#    so the demo works with no paid or expiring database.
+DATABASE_URL="$(python postgre/local_db.py | tail -n 1)"
+export DATABASE_URL
+
 # 1. MCP tool server (internal only, port 8000)
 python mcp_server/server.py &
 MCP_PID=$!

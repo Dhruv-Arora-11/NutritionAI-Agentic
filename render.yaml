@@ -1,6 +1,6 @@
 # The database is not created here: Render's free Postgres is deleted 30 days after creation (the first one
-# expired in Dec 2026 and the app lost its database). DATABASE_URL points to a free Postgres that does not
-# expire (e.g. Neon); set it in the Render dashboard.
+# expired in Dec 2026 and the app lost its database). start.sh uses DATABASE_URL when it answers and
+# otherwise starts a Postgres bundled with the app (app/postgre/local_db.py), so no database account is needed.
 
 services:
   - type: web
